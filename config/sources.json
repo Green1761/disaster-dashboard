@@ -52,7 +52,7 @@
   "legislation": {
     "federalKeywords": ["disaster", "emergency management", "fema", "stafford", "flood", "wildfire", "hurricane", "hazard mitigation", "resilien", "earthquake", "tornado", "drought", "extreme heat", "emergency alert", "national flood insurance", "pre-disaster", "tsunami", "landslide", "public assistance"],
     "stateQueries": ["\"emergency management\"", "\"disaster relief\" OR \"disaster recovery\"", "wildfire", "\"hazard mitigation\" OR resilience"],
-    "legistarClients": ["seattle", "kingcounty", "sfgov", "pittsburgh", "phila", "denver", "sanjose", "oakland"],
+    "legistarClients": ["seattle", "kingcounty", "sfgov", "pittsburgh", "denver", "sanjose", "oakland"],
     "legistarTerms": ["disaster", "emergency management", "wildfire", "flood", "hazard mitigation", "resilien"],
     "localNewsQueries": [
       "(\"city council\" OR \"county commission\" OR \"board of supervisors\" OR ordinance) (\"emergency management\" OR \"hazard mitigation\" OR \"disaster recovery\") when:7d"
