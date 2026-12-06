@@ -1,0 +1,30 @@
+/* State of Disaster brand tokens — sampled from the show logo.
+   Change colors or fonts here and the whole dashboard, charts and PNG exports follow. */
+:root {
+  --brand-navy: #03037C;      /* logo lettering and shield */
+  --brand-gold: #EAAA49;      /* logo background */
+  --brand-cream: #EEECE0;     /* logo badge */
+  --brand-orange: #DE7F49;    /* flame */
+  --brand-yellow: #F7EA7A;    /* flame core */
+  --brand-ink: #211F20;       /* microphone outline */
+
+  --page: #F6F3E9;            /* page background, a lighter cream */
+  --surface: #FAF8F1;         /* cards and chart background */
+  --line: #DCD8C8;            /* hairlines */
+  --text: #211F20;
+  --text-soft: #5C5A55;
+
+  /* Chart series, in fixed order. Checked for color-blind separation and 3:1 contrast on --surface.
+     Series 1 is the exact brand navy; 2 and 4 are deeper steps of the flame orange and gold so they read on cream. */
+  --series-1: #03037C;
+  --series-2: #C8611F;
+  --series-3: #5B7BD5;
+  --series-4: #B07A12;
+
+  --good: #2E7D4F;
+  --warn: #B07A12;
+  --bad: #B3261E;
+
+  --font-display: "Montserrat", "Arial Black", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+}
