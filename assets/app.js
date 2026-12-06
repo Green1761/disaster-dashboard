@@ -1,7 +1,7 @@
 /* State of Disaster dashboard — front end. Reads data/*.json written by scripts/fetch.mjs. */
 (() => {
 'use strict';
-const FILES = ['status', 'declarations', 'legislation', 'funding', 'news', 'media', 'tech', 'publications', 'research', 'books', 'hazards'];
+const FILES = ['status', 'declarations', 'legislation', 'funding', 'rfps', 'news', 'media', 'tech', 'publications', 'research', 'books', 'hazards'];
 const D = {};
 const S = { tab: 'overview', q: '', declRange: 'all', after: [] };
 const $ = (s, r = document) => r.querySelector(s);
@@ -175,6 +175,7 @@ function allItems() {
   add('Declaration news', d.requestNews); add('Federal Register', d.notices); add('PDA reports', d.pda);
   add('Federal bills', l.federal); add('State bills', l.state); add('Local legislation', l.local); add('State legislation news', l.stateNews); add('Local legislation news', l.localNews);
   add('Funding', f.opportunities); add('Funding notices', f.notices); add('Funding news', f.news);
+  add('Federal RFPs', D.rfps?.federal); add('State and local RFPs', D.rfps?.sled); add('RFP leads', D.rfps?.leads);
   add('News', D.news?.items); add('Media requests', D.media?.items); add('Tech', D.tech?.items); add('Publications', D.publications?.items);
   add('Research', r.articles); add('Dissertations', r.dissertations); add('Research', r.topics); add('Books', D.books?.items);
   add('Earthquakes', h.quakes); add('Weather alerts', h.alerts?.top); add('Wildfires', h.fires); add('Tropical', h.storms); add('Global alerts', h.global);
@@ -203,6 +204,8 @@ function leads() {
     const next = f.opportunities.find((o) => o.daysLeft != null);
     push(`${num(f.opportunities.length)} mitigation, emergency management and homeland security funding opportunities are open or forecast; ${num(f.closingSoon)} close within 30 days${next ? `. Next deadline: ${next.title} (${dfmt(next.close)})` : ''}.`, 'Grants.gov', 'funding');
   }
+  const rf = D.rfps?.federal || [];
+  if (rf.length) { const nx = rf.find((o) => o.daysLeft != null); push(`${num(rf.length)} federal emergency management and disaster solicitations are open on SAM.gov; ${num(D.rfps.closingSoon)} are due within 14 days${nx ? `. Next due: ${nx.title} (${dfmt(nx.due)})` : ''}.`, 'SAM.gov', 'rfps'); }
   const l = D.legislation || {}; const moving = [...(l.federal || []), ...(l.state || [])].filter((b) => within(b.date, 7)).length;
   if (moving) push(`${num(moving)} tracked disaster-related bills had action in the last 7 days.`, 'Congress.gov and LegiScan', 'legislation');
   const ra = (D.research?.articles || []).filter((a) => within(a.date, 7)).length;
@@ -221,6 +224,7 @@ function briefMarkdown() {
     '## Latest declarations', top((d.recent || []).map(declItem)), '', '## Latest denials', top((d.recentDenials || []).map(denialItem)), '',
     '## Declaration requests in the news', top(d.requestNews), '', '## Legislation', top([...(D.legislation?.federal || []), ...(D.legislation?.state || [])].sort((a, b) => Date.parse(b.date) - Date.parse(a.date))), '',
     '## Funding deadlines', (f.opportunities || []).slice(0, 8).map((o) => `- [${o.title}](${o.url}) — ${o.agency}, closes ${o.close || 'TBD'}`).join('\n') || '- none', '',
+    '## Open RFPs', [...(D.rfps?.federal || []), ...(D.rfps?.sled || [])].slice(0, 8).map((o) => `- [${o.title}](${o.url}) — ${o.agency}, due ${o.due || 'TBD'}`).join('\n') || '- none', '',
     '## News', top(D.news?.items, 10), '', '## Media requests', top(D.media?.items), '', '## Technology', top(D.tech?.items), '',
     '## New research', top(D.research?.articles), '', '## New books', top(D.books?.items), '', `_Generated from the State of Disaster dashboard. Data as of ${new Date(D.status?.updated || Date.now()).toLocaleString()}._`].join('\n');
 }
@@ -318,6 +322,21 @@ const TABS = {
         f.byAgency?.length > 1 && hbar('Opportunities by agency', f.byAgency, { source: 'Grants.gov', seriesName: 'Opportunities' }),
         listCard({ title: 'Funding notices in the Federal Register', items: f.notices, cat: 'funding-notices', source: 'Federal Register' }),
         listCard({ title: 'Grant program news', sub: 'BRIC, HMGP, FMA, EMPG, HSGP, UASI, NSGP and NOFO announcements.', items: f.news, cat: 'funding-news', source: 'Google News' })),
+    ];
+  }],
+
+  rfps: ['RFPs', () => {
+    const r = D.rfps || {}; const fed = r.federal || [], sled = r.sled || [];
+    const cols = [{ k: 'due', label: 'Due', fmt: (v) => (v ? dfmt(v) : 'TBD') }, { k: 'daysLeft', label: 'Days left', n: true, fmt: (v) => v ?? '—' }, { k: 'title', label: 'Solicitation', link: (x) => x.url }, { k: 'agency', label: 'Agency' }, { k: 'type', label: 'Type' }, { k: 'setAside', label: 'Set-aside' }, { k: 'state', label: 'State' }, { k: 'number', label: 'Number' }, { k: 'posted', label: 'Posted', fmt: (v) => (v ? dfmt(v) : '') }, { k: 'url', label: 'URL', hide: true }];
+    return [
+      r.keys && !r.keys.sam && card({ title: 'Finish setup', cls: 'wide', sub: 'Federal solicitations need a free SAM.gov key: sign in at sam.gov, open Account Details, request a Public API Key, and add it to your repository as the secret SAM_API_KEY. Until then this tab shows news leads only.' }),
+      el('div', { class: 'grid kpis' }, kpi('Federal, open', num(fed.length), 'SAM.gov'), kpi('Due within 14 days', num(r.closingSoon)), kpi('State and local', num(sled.length), r.keys?.highergov ? 'HigherGov' : 'needs a paid source'), kpi('Leads in the news', num(r.leads?.length), 'last 45 days')),
+      el('div', { class: 'grid' },
+        tableCard({ title: 'Federal solicitations', sub: 'Open emergency management, disaster, mitigation and homeland security notices, soonest deadline first. Builds up over the first day: one keyword search per update.', source: 'SAM.gov', rows: fed, name: 'federal-rfps', cols }),
+        r.byAgency?.length > 1 && hbar('Federal solicitations by agency', r.byAgency, { source: 'SAM.gov', seriesName: 'Solicitations' }),
+        r.byType?.length > 1 && hbar('Federal solicitations by notice type', r.byType, { source: 'SAM.gov', seriesName: 'Solicitations' }),
+        sled.length > 0 && tableCard({ title: 'State and local solicitations', source: 'HigherGov', rows: sled, name: 'state-local-rfps', cols: cols.filter((c) => c.k !== 'setAside') }),
+        listCard({ title: 'State and local RFP leads', sub: 'News and public-notice mentions of emergency management RFPs. Partial by nature: most state and local bids never make the news.', items: r.leads, cat: 'rfp-leads', source: 'Google News', wide: !sled.length })),
     ];
   }],
 
