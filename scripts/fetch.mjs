@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path';
 import { sleep, iso, daysAgo, ymd, getJSON, getText, parseFeed, gnews, clean, termRx, merge, readJSON, writeJSON, countBy, pick, setContact } from './lib.mjs';
 import { normalizeDeclarations, normalizeDenials, analyze } from './declarations.mjs';
 
+process.on('unhandledRejection', (e) => console.error('unhandled:', e?.message || e));
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DATA = join(ROOT, 'data');
 const cfg = await readJSON(join(ROOT, 'config', 'sources.json'));
@@ -19,7 +20,10 @@ setContact(cfg.contactEmail);
 const mail = /CHANGE-ME/.test(cfg.contactEmail || '') ? '' : cfg.contactEmail;
 const ENV = process.env;
 const DIS = termRx(cfg.disasterTerms);
-const prev = (name) => readJSON(join(DATA, `${name}.json`), {});
+// Placeholder items from scripts/make-sample.mjs all link to example.com; never carry them into live data.
+const isSample = (x) => x && typeof x === 'object' && x.url === 'https://example.com/';
+const scrub = (v) => (Array.isArray(v) ? v.filter((x) => !isSample(x)).map(scrub) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrub(x)])) : v);
+const prev = async (name) => scrub(await readJSON(join(DATA, `${name}.json`), {}));
 const settle = async (jobs) => (await Promise.allSettled(jobs)).flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
 const notes = [];
 const tryEach = async (label, list, fn) => {
@@ -65,7 +69,7 @@ async function declarations() {
   // Preliminary Damage Assessment reports: the public part of request packages (best effort page read).
   let pda = (await prev('declarations')).pda || [];
   try {
-    const html = await getText('https://www.fema.gov/disaster/how-declared/preliminary-damage-assessments/reports');
+    const html = await getText('https://www.fema.gov/disaster/how-declared/preliminary-damage-assessments/reports', { timeout: 60000, headers: { 'User-Agent': 'Mozilla/5.0 (compatible; StateOfDisasterDashboard/1.0)', Accept: 'text/html' } });
     const found = [...html.matchAll(/<a[^>]+href="([^"]+\.pdf[^"]*)"[^>]*>([\s\S]*?)<\/a>/gi)].map((m) => ({ url: new URL(m[1], 'https://www.fema.gov').href, title: clean(m[2]) || 'PDA report', source: 'FEMA PDA report' })).filter((x) => x.title.length > 3);
     if (found.length) pda = merge(found, pda, { max: 400, byTitle: false });
   } catch (e) { notes.push(`declarations: PDA report page — ${e.message}`); }
@@ -142,11 +146,12 @@ async function news() {
   let volume = old.volume || [];
   try {
     const q = encodeURIComponent(cfg.news.gdeltQuery);
-    const art = await getJSON(`https://api.gdeltproject.org/api/v2/doc/doc?query=${q}&mode=ArtList&format=json&maxrecords=75&sort=DateDesc&timespan=1d`);
+    const gdelt = async (rest) => { for (let i = 0; ; i++) { try { return await getJSON(`https://api.gdeltproject.org/api/v2/doc/doc?query=${q}&format=json&${rest}`, { retries: 0 }); } catch (e) { if (i >= 2) throw e; await sleep(12000 * (i + 1)); } } };
+    const art = await gdelt('mode=ArtList&maxrecords=75&sort=DateDesc&timespan=1d');
     const gd = (s) => (s ? iso(s.replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/, '$1-$2-$3T$4:$5:$6Z')) : null);
     fresh.push(...(art.articles || []).map((a) => ({ title: a.title, url: a.url, date: gd(a.seendate), source: a.domain, summary: '' })));
     await sleep(6000); // GDELT asks for one request every five seconds
-    const tl = await getJSON(`https://api.gdeltproject.org/api/v2/doc/doc?query=${q}&mode=TimelineVolRaw&format=json&timespan=30d`);
+    const tl = await gdelt('mode=TimelineVolRaw&timespan=30d');
     const series = tl.timeline?.[0]?.data || [];
     const perDay = {};
     for (const p of series) { const d = (gd(p.date) || '').slice(0, 10); if (d) perDay[d] = (perDay[d] || 0) + (+p.value || 0); }
@@ -227,13 +232,15 @@ async function books() {
     return (j.items || []).map((b) => { const v = b.volumeInfo || {}; return { id: `gb-${b.id}`, title: v.subtitle ? `${v.title}: ${v.subtitle}` : v.title, url: v.infoLink || `https://books.google.com/books?id=${b.id}`, date: iso(v.publishedDate), pub: v.publishedDate || '', source: v.publisher || '', summary: (v.authors || []).join(', '), about: clean(v.description || '').slice(0, 300), categories: (v.categories || []).join(', ') }; });
   });
   if (!fresh.length) {
-    fresh = await tryEach('Open Library', ['disasters', 'emergency management'], async (s) => {
-      const j = await getJSON(`https://openlibrary.org/search.json?q=subject:${encodeURIComponent(`"${s}"`)}&sort=new&limit=50&fields=key,title,author_name,first_publish_year,publisher`);
-      return (j.docs || []).map((d) => ({ id: `ol-${d.key}`, title: d.title, url: `https://openlibrary.org${d.key}`, date: d.first_publish_year ? iso(`${d.first_publish_year}-01-01`) : null, pub: String(d.first_publish_year || ''), source: (d.publisher || [])[0] || '', summary: (d.author_name || []).join(', '), about: '', categories: s }));
+    if (!ENV.GOOGLE_BOOKS_API_KEY) notes.push('books: Google Books refuses requests without a key from shared servers — add the GOOGLE_BOOKS_API_KEY secret. Showing the thinner Open Library list meanwhile.');
+    const BOOKISH = /disaster|emergenc|hurricane|wildfire|flood|earthquake|tornado|tsunami|catastroph|hazard|resilien|crisis|climate|evacuat|pandemic|fema/i;
+    fresh = await tryEach('Open Library', ['disasters', 'emergency management', 'natural disasters', 'disaster relief', 'wildfires', 'hurricanes', 'floods'], async (subj) => {
+      const j = await getJSON(`https://openlibrary.org/search.json?q=${encodeURIComponent(`subject:"${subj}" language:eng`)}&sort=new&limit=60&fields=key,title,subtitle,author_name,first_publish_year,publisher,subject`);
+      return (j.docs || []).filter((d) => BOOKISH.test(`${d.title} ${d.subtitle || ''}`)).map((d) => ({ id: `ol-${d.key}`, title: d.subtitle ? `${d.title}: ${d.subtitle}` : d.title, url: `https://openlibrary.org${d.key}`, date: d.first_publish_year ? iso(`${d.first_publish_year}-01-01`) : null, pub: String(d.first_publish_year || ''), source: (d.publisher || [])[0] || '', summary: (d.author_name || []).join(', '), about: '', categories: (d.subject || []).slice(0, 6).join(', ') }));
     });
   }
   fresh = fresh.filter((b) => b.title && b.date && b.date.slice(0, 10) >= cutoff && DIS.test(`${b.title} ${b.about} ${b.categories}`));
-  const items = merge(fresh, (old.items || []).filter((b) => b.date && b.date.slice(0, 10) >= cutoff), { max: 300 });
+  const items = merge(fresh, (old.items || []).filter((b) => b.date && b.date.slice(0, 10) >= cutoff && String(b.id).startsWith('gb-')), { max: 300 });
   const today = ymd(new Date());
   return { updated: new Date().toISOString(), items, upcoming: items.filter((b) => b.date.slice(0, 10) > today).length };
 }
@@ -336,10 +343,13 @@ async function hazards() {
       };
     }),
     part('NIFC wildfires', async () => {
-      const q = new URLSearchParams({ where: "IncidentTypeCategory='WF' AND DailyAcres>=1000", outFields: 'IncidentName,DailyAcres,PercentContained,POOState,POOCounty,FireDiscoveryDateTime,UniqueFireIdentifier', orderByFields: 'DailyAcres DESC', resultRecordCount: '40', returnGeometry: 'false', f: 'json' });
-      const j = await getJSON(`https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/WFIGS_Incident_Locations_Current/FeatureServer/0/query?${q}`);
-      if (j.error) throw new Error(j.error.message);
-      out.fires = (j.features || []).map(({ attributes: a }) => ({ id: a.UniqueFireIdentifier, title: `${a.IncidentName} Fire`, url: 'https://inciweb.wildfire.gov/', date: iso(a.FireDiscoveryDateTime), acres: a.DailyAcres, contained: a.PercentContained, state: String(a.POOState || '').replace('US-', ''), county: a.POOCounty, source: 'NIFC' }));
+      const base = 'https://services3.arcgis.com/T4QMspbfLg3qTGWY/arcgis/rest/services/WFIGS_Incident_Locations_Current/FeatureServer/0/query?';
+      const ask = async (params) => { const j = await getJSON(base + new URLSearchParams({ returnGeometry: 'false', f: 'json', ...params })); if (j.error) throw new Error(j.error.message); return j.features || []; };
+      let rows;
+      try { rows = await ask({ where: "IncidentTypeCategory='WF' AND IncidentSize>=1000", outFields: '*', orderByFields: 'IncidentSize DESC', resultRecordCount: '40' }); }
+      catch { rows = await ask({ where: '1=1', outFields: '*', resultRecordCount: '2000' }); } // field names changed: take everything and sort here
+      out.fires = rows.map(({ attributes: a }) => ({ id: a.UniqueFireIdentifier || a.IrwinID || a.OBJECTID, title: `${a.IncidentName || 'Unnamed'} Fire`, url: 'https://inciweb.wildfire.gov/', date: iso(a.FireDiscoveryDateTime), acres: +(a.IncidentSize ?? a.DailyAcres ?? 0), contained: a.PercentContained, state: String(a.POOState || '').replace('US-', ''), county: a.POOCounty, type: a.IncidentTypeCategory, source: 'NIFC' }))
+        .filter((f) => f.acres >= 1000 && (!f.type || f.type === 'WF')).sort((a, b) => b.acres - a.acres).slice(0, 40);
     }),
     part('NHC', async () => {
       const j = await getJSON('https://www.nhc.noaa.gov/CurrentStorms.json');
@@ -364,7 +374,7 @@ const SOURCES = {
   legislation: { fn: legislation, every: 60 },
   funding: { fn: funding, every: 60 },
   research: { fn: research, every: 180 },
-  books: { fn: books, every: 720 },
+  books: { fn: books, every: 360 },
 };
 
 const args = process.argv.slice(2);
@@ -373,6 +383,13 @@ const only = args.filter((a) => !a.startsWith('--'));
 const status = await readJSON(join(DATA, 'status.json'), { sources: {} });
 status.sources ||= {};
 const size = (d) => ['items', 'recent', 'articles', 'opportunities', 'quakes', 'federal'].reduce((n, k) => n + (Array.isArray(d?.[k]) ? d[k].length : 0), 0);
+
+// One-time cleanup: strip placeholder items from every saved file now, and re-run any source that had them.
+for (const name of [...Object.keys(SOURCES), 'declarations_all']) {
+  const file = join(DATA, `${name}.json`); const raw = await readJSON(file, null); if (!raw) continue;
+  const cleaned = scrub(raw);
+  if (JSON.stringify(cleaned) !== JSON.stringify(raw)) { await writeJSON(file, cleaned); if (status.sources[name]) status.sources[name].lastSuccess = null; console.log(`cleaned placeholder items from ${name}`); }
+}
 
 for (const [name, s] of Object.entries(SOURCES)) {
   if (only.length && !only.includes(name)) continue;
