@@ -246,9 +246,13 @@ async function books() {
 }
 
 // ------------------------------------------------------------------ media requests (public posts only)
+// Adjacent beats a disaster expert can speak to. Override with "beatTerms" / "beatQueries" under "media" in config/sources.json.
+const BEAT_TERMS = ['climate', 'extreme weather', 'severe weather', 'heat wave', 'heatwave', 'infrastructure', 'power outage', 'blackout', 'power grid', 'public health', 'pandemic', 'outbreak', 'crisis communication', 'crisis management', 'business continuity', 'risk management', 'emergency', 'cyber attack', 'cyberattack', 'cyber-attack', 'cybersecurity', 'cyber security', 'ransomware', 'data breach', 'hacking', 'hacked', 'terrorism', 'terrorist', 'terror attack', 'extremis', 'mass shooting', 'active shooter', 'homeland security'];
+const BEAT_QUERIES = ['#journorequest cyber', '#journorequest ransomware', '#journorequest terrorism', '#journorequest infrastructure', '#journorequest "public health"', '#journorequest "extreme weather"', '#journorequest crisis', '#journorequest resilience'];
 async function media() {
   const old = await prev('media');
-  const m = cfg.media;
+  const m = { ...cfg.media, blueskyQueries: [...cfg.media.blueskyQueries, ...(cfg.media.beatQueries || BEAT_QUERIES)] };
+  const BEAT = termRx(cfg.media.beatTerms || BEAT_TERMS);
   const fresh = [];
   fresh.push(...(await tryEach('Mastodon', m.mastodonTags, async (t) => {
     const j = await getJSON(`https://${m.mastodonHost}/api/v1/timelines/tag/${encodeURIComponent(t)}?limit=40`);
@@ -275,7 +279,8 @@ async function media() {
   if (bskyFailed) notes.push(`media: Bluesky search refused ${bskyFailed}/${m.blueskyQueries.length} queries${token ? '' : ' — add BSKY_HANDLE and BSKY_APP_PASSWORD secrets to sign in'}`);
   fresh.push(...(await tryEach('media news', m.newsQueries, (q) => gnews(q))).map((i) => ({ ...i, platform: 'News' })));
   const REQ = /journo ?request|prrequest|looking for|seeking|sources?\b|expert|interview|comment|speak (to|with)|talk to|deadline|case stud/i;
-  const relevant = fresh.filter((i) => DIS.test(i.title) && (i.platform === 'News' || REQ.test(i.title)));
+  const relevant = fresh.filter((i) => (DIS.test(i.title) || (i.platform !== 'News' && BEAT.test(i.title))) && (i.platform === 'News' || REQ.test(i.title)))
+    .map((i) => (DIS.test(i.title) ? i : { ...i, summary: ['Adjacent beat', i.summary].filter(Boolean).join(' · ') }));
   return { updated: new Date().toISOString(), items: merge(relevant, old.items, { max: 300, maxAgeDays: 30 }), scanned: fresh.length };
 }
 
