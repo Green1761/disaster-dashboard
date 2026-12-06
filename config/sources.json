@@ -1,6 +1,6 @@
 {
   "_readme": "Edit this file to change what the dashboard tracks. No code changes needed. Feeds that fail are skipped and reported on the Sources tab.",
-  "contactEmail": "CHANGE-ME@example.com",
+  "contactEmail": "matt@stateofdisaster.com",
   "disasterTerms": ["disaster", "emergency management", "emergency manager", "fema", "hurricane", "wildfire", "flood", "tornado", "earthquake", "tsunami", "evacuat", "hazard mitigation", "resilien", "stafford act", "extreme heat", "storm", "drought", "landslide", "volcan", "crisis response", "preparedness", "first responder", "climate adaptation"],
   "news": {
     "queries": [
