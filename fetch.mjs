@@ -20,7 +20,10 @@ setContact(cfg.contactEmail);
 const mail = /CHANGE-ME/.test(cfg.contactEmail || '') ? '' : cfg.contactEmail;
 const ENV = process.env;
 const DIS = termRx(cfg.disasterTerms);
-const prev = (name) => readJSON(join(DATA, `${name}.json`), {});
+// Placeholder items from scripts/make-sample.mjs all link to example.com; never carry them into live data.
+const isSample = (x) => x && typeof x === 'object' && x.url === 'https://example.com/';
+const scrub = (v) => (Array.isArray(v) ? v.filter((x) => !isSample(x)).map(scrub) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrub(x)])) : v);
+const prev = async (name) => scrub(await readJSON(join(DATA, `${name}.json`), {}));
 const settle = async (jobs) => (await Promise.allSettled(jobs)).flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
 const notes = [];
 const tryEach = async (label, list, fn) => {
