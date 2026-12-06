@@ -232,13 +232,15 @@ async function books() {
     return (j.items || []).map((b) => { const v = b.volumeInfo || {}; return { id: `gb-${b.id}`, title: v.subtitle ? `${v.title}: ${v.subtitle}` : v.title, url: v.infoLink || `https://books.google.com/books?id=${b.id}`, date: iso(v.publishedDate), pub: v.publishedDate || '', source: v.publisher || '', summary: (v.authors || []).join(', '), about: clean(v.description || '').slice(0, 300), categories: (v.categories || []).join(', ') }; });
   });
   if (!fresh.length) {
-    fresh = await tryEach('Open Library', ['disasters', 'emergency management'], async (s) => {
-      const j = await getJSON(`https://openlibrary.org/search.json?q=subject:${encodeURIComponent(`"${s}"`)}&sort=new&limit=50&fields=key,title,author_name,first_publish_year,publisher`);
-      return (j.docs || []).map((d) => ({ id: `ol-${d.key}`, title: d.title, url: `https://openlibrary.org${d.key}`, date: d.first_publish_year ? iso(`${d.first_publish_year}-01-01`) : null, pub: String(d.first_publish_year || ''), source: (d.publisher || [])[0] || '', summary: (d.author_name || []).join(', '), about: '', categories: s }));
+    if (!ENV.GOOGLE_BOOKS_API_KEY) notes.push('books: Google Books refuses requests without a key from shared servers — add the GOOGLE_BOOKS_API_KEY secret. Showing the thinner Open Library list meanwhile.');
+    const BOOKISH = /disaster|emergenc|hurricane|wildfire|flood|earthquake|tornado|tsunami|catastroph|hazard|resilien|crisis|climate|evacuat|pandemic|fema/i;
+    fresh = await tryEach('Open Library', ['disasters', 'emergency management', 'natural disasters', 'disaster relief', 'wildfires', 'hurricanes', 'floods'], async (subj) => {
+      const j = await getJSON(`https://openlibrary.org/search.json?q=${encodeURIComponent(`subject:"${subj}" language:eng`)}&sort=new&limit=60&fields=key,title,subtitle,author_name,first_publish_year,publisher,subject`);
+      return (j.docs || []).filter((d) => BOOKISH.test(`${d.title} ${d.subtitle || ''}`)).map((d) => ({ id: `ol-${d.key}`, title: d.subtitle ? `${d.title}: ${d.subtitle}` : d.title, url: `https://openlibrary.org${d.key}`, date: d.first_publish_year ? iso(`${d.first_publish_year}-01-01`) : null, pub: String(d.first_publish_year || ''), source: (d.publisher || [])[0] || '', summary: (d.author_name || []).join(', '), about: '', categories: (d.subject || []).slice(0, 6).join(', ') }));
     });
   }
   fresh = fresh.filter((b) => b.title && b.date && b.date.slice(0, 10) >= cutoff && DIS.test(`${b.title} ${b.about} ${b.categories}`));
-  const items = merge(fresh, (old.items || []).filter((b) => b.date && b.date.slice(0, 10) >= cutoff), { max: 300 });
+  const items = merge(fresh, (old.items || []).filter((b) => b.date && b.date.slice(0, 10) >= cutoff && String(b.id).startsWith('gb-')), { max: 300 });
   const today = ymd(new Date());
   return { updated: new Date().toISOString(), items, upcoming: items.filter((b) => b.date.slice(0, 10) > today).length };
 }
@@ -372,7 +374,7 @@ const SOURCES = {
   legislation: { fn: legislation, every: 60 },
   funding: { fn: funding, every: 60 },
   research: { fn: research, every: 180 },
-  books: { fn: books, every: 720 },
+  books: { fn: books, every: 360 },
 };
 
 const args = process.argv.slice(2);
@@ -381,6 +383,13 @@ const only = args.filter((a) => !a.startsWith('--'));
 const status = await readJSON(join(DATA, 'status.json'), { sources: {} });
 status.sources ||= {};
 const size = (d) => ['items', 'recent', 'articles', 'opportunities', 'quakes', 'federal'].reduce((n, k) => n + (Array.isArray(d?.[k]) ? d[k].length : 0), 0);
+
+// One-time cleanup: strip placeholder items from every saved file now, and re-run any source that had them.
+for (const name of [...Object.keys(SOURCES), 'declarations_all']) {
+  const file = join(DATA, `${name}.json`); const raw = await readJSON(file, null); if (!raw) continue;
+  const cleaned = scrub(raw);
+  if (JSON.stringify(cleaned) !== JSON.stringify(raw)) { await writeJSON(file, cleaned); if (status.sources[name]) status.sources[name].lastSuccess = null; console.log(`cleaned placeholder items from ${name}`); }
+}
 
 for (const [name, s] of Object.entries(SOURCES)) {
   if (only.length && !only.includes(name)) continue;
