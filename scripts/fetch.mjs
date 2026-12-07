@@ -119,10 +119,11 @@ async function legislation() {
     if (st.length) { const ids = new Set(st.map((s) => s.id)); out.state = merge(st, out.state.filter((s) => !ids.has(s.id)), { max: 500, byTitle: false }); }
   } else notes.push('legislation: add LEGISCAN_API_KEY to track state bills');
 
-  const terms = cfg.legislation.legistarTerms.map((t) => `substringof('${t}',MatterTitle) eq true`).join(' or ');
+  // Ask for the most recently changed items and filter here: the service rejects text filters in the request.
+  const LEG = termRx(cfg.legislation.legistarTerms);
   const loc = await tryEach('Legistar', cfg.legislation.legistarClients, async (c) => {
-    const j = await getJSON(`https://webapi.legistar.com/v1/${c}/matters?$top=40&$orderby=MatterLastModifiedUtc desc&$filter=${encodeURIComponent(terms)}`, { timeout: 20000, retries: 0 });
-    return (Array.isArray(j) ? j : []).map((m) => ({
+    const j = await getJSON(`https://webapi.legistar.com/v1/${c}/matters?$top=300&$orderby=${encodeURIComponent('MatterLastModifiedUtc desc')}`, { timeout: 30000, retries: 0 });
+    return (Array.isArray(j) ? j : []).filter((m) => LEG.test(`${m.MatterTitle || ''} ${m.MatterName || ''}`)).map((m) => ({
       id: `lg-${c}-${m.MatterId}`, title: `${m.MatterFile || ''} ${m.MatterTitle || m.MatterName || ''}`.trim().slice(0, 260),
       url: `https://${c}.legistar.com/Legislation.aspx`, date: iso(m.MatterLastModifiedUtc || m.MatterIntroDate),
       source: `${c} · ${m.MatterTypeName || 'Matter'}`, summary: [m.MatterStatusName, m.MatterBodyName].filter(Boolean).join(' · '), level: 'Local', jurisdiction: c,
@@ -326,6 +327,71 @@ async function funding() {
   };
 }
 
+// ------------------------------------------------------------------ RFPs and solicitations
+// SAM.gov gives a personal key about 10 requests a day, so each run spends ONE request and
+// rotates through the searches below; results accumulate between runs.
+const SAM_SEARCHES = [
+  { title: 'emergency management' }, { title: 'disaster' }, { title: 'hazard mitigation' }, { title: 'emergency preparedness' },
+  { title: 'emergency operations' }, { title: 'continuity of operations' }, { title: 'homeland security' }, { title: 'emergency response' },
+  { title: 'wildfire' }, { title: 'flood' },
+];
+const RFP_NEWS = [
+  '("request for proposals" OR RFP OR "request for qualifications") ("emergency management" OR "hazard mitigation plan" OR "emergency operations plan") when:21d',
+  '(RFP OR "request for proposals" OR "seeking bids") ("disaster recovery" OR "debris removal" OR "emergency operations center" OR "after-action report") (city OR county OR state) when:21d',
+  '("request for proposals" OR RFP) ("emergency notification" OR "mass notification" OR "emergency alert") (city OR county) when:21d',
+];
+const mdY = (d) => { const t = new Date(d); return `${String(t.getUTCMonth() + 1).padStart(2, '0')}/${String(t.getUTCDate()).padStart(2, '0')}/${t.getUTCFullYear()}`; };
+async function rfps() {
+  const old = await prev('rfps'); const r = cfg.rfps || {};
+  const today = ymd(new Date());
+  let federal = old.federal || [], sled = old.sled || [], cursor = old.samCursor || 0;
+  if (ENV.SAM_API_KEY) {
+    const searches = r.samSearches || SAM_SEARCHES; const q = searches[cursor % searches.length];
+    try {
+      const params = new URLSearchParams({ api_key: ENV.SAM_API_KEY, postedFrom: mdY(daysAgo(r.lookbackDays || 45)), postedTo: mdY(new Date()), limit: '1000', offset: '0', ...q });
+      const j = await getJSON(`https://api.sam.gov/opportunities/v2/search?${params}`, { retries: 0, timeout: 60000 });
+      const got = (j.opportunitiesData || []).filter((o) => o.active !== 'No').map((o) => ({
+        id: `sam-${o.noticeId}`, title: clean(o.title || ''), url: o.uiLink || `https://sam.gov/opp/${o.noticeId}/view`,
+        agency: String(o.fullParentPathName || o.organizationName || '').split('.').slice(0, 2).join(' · '),
+        type: o.type || o.baseType || '', setAside: o.typeOfSetAsideDescription || '', number: o.solicitationNumber || '', naics: o.naicsCode || '',
+        posted: (iso(o.postedDate) || '').slice(0, 10), due: /^\d{4}-\d{2}-\d{2}/.test(o.responseDeadLine || '') ? o.responseDeadLine.slice(0, 10) : (iso(o.responseDeadLine) || '').slice(0, 10) || null,
+        state: o.placeOfPerformance?.state?.code || '', match: Object.values(q)[0],
+      }));
+      const ids = new Set(got.map((g) => g.id));
+      federal = [...got, ...federal.filter((f) => !ids.has(f.id))];
+      cursor++;
+    } catch (e) { notes.push(`rfps: SAM.gov (${Object.values(q)[0]}) — ${e.message}${/429/.test(e.message) ? ' — daily request allowance used up; it resets tomorrow' : ''}`); }
+  } else notes.push('rfps: add the SAM_API_KEY secret to track federal solicitations');
+  federal = federal.filter((f) => (f.due ? f.due >= today : f.posted >= ymd(daysAgo(60)))).map((f) => ({ ...f, date: iso(f.posted), daysLeft: f.due ? Math.round((Date.parse(f.due) - Date.parse(today)) / 864e5) : null, source: f.agency, summary: [f.type, f.number, f.due ? `due ${f.due}` : 'no deadline listed'].filter(Boolean).join(' · ') }))
+    .sort((a, b) => (a.daysLeft ?? 9999) - (b.daysLeft ?? 9999)).slice(0, 600);
+
+  // Optional paid source for state and local bids. Unverified until a subscription exists: field names are tolerant on purpose.
+  if (ENV.HIGHERGOV_API_KEY) {
+    try {
+      const params = new URLSearchParams({ api_key: ENV.HIGHERGOV_API_KEY, source_type: 'sled', page_size: '100', ordering: '-posted_date' });
+      if (ENV.HIGHERGOV_SEARCH_ID) params.set('search_id', ENV.HIGHERGOV_SEARCH_ID);
+      const j = await getJSON(`https://www.highergov.com/api-external/opportunity/?${params}`, { retries: 0, timeout: 60000 });
+      const got = (j.results || []).map((o) => ({
+        id: `hg-${pick(o, ['opp_key', 'source_id', 'id'])}`, title: clean(pick(o, ['title']) || ''), url: pick(o, ['path', 'source_path', 'url']) || 'https://www.highergov.com/',
+        agency: o.agency?.agency_name || pick(o, ['agency_name']) || '', type: pick(o, ['opp_type', 'source_type']) || '', number: pick(o, ['source_id']) || '',
+        posted: (iso(pick(o, ['posted_date', 'captured_date'])) || '').slice(0, 10), due: (iso(pick(o, ['due_date'])) || '').slice(0, 10) || null, state: o.agency?.state || pick(o, ['pop_state']) || '',
+      })).filter((o) => o.title && (ENV.HIGHERGOV_SEARCH_ID || DIS.test(o.title)));
+      const ids = new Set(got.map((g) => g.id));
+      sled = [...got, ...sled.filter((f) => !ids.has(f.id))];
+    } catch (e) { notes.push(`rfps: HigherGov — ${e.message}`); }
+  }
+  sled = sled.filter((f) => (f.due ? f.due >= today : f.posted >= ymd(daysAgo(60)))).map((f) => ({ ...f, date: iso(f.posted), daysLeft: f.due ? Math.round((Date.parse(f.due) - Date.parse(today)) / 864e5) : null, source: f.agency, summary: [f.state, f.number, f.due ? `due ${f.due}` : ''].filter(Boolean).join(' · ') }))
+    .sort((a, b) => (a.daysLeft ?? 9999) - (b.daysLeft ?? 9999)).slice(0, 600);
+
+  const leads = merge(await tryEach('RFP news', r.newsQueries || RFP_NEWS, (q) => gnews(q)), old.leads, { max: 200, maxAgeDays: 45 });
+  const tally = (list, fn, n) => Object.entries(countBy(list, fn)).sort((a, b) => b[1] - a[1]).slice(0, n).map(([key, count]) => ({ key, count }));
+  return {
+    updated: new Date().toISOString(), federal, sled, leads, samCursor: cursor, keys: { sam: !!ENV.SAM_API_KEY, highergov: !!ENV.HIGHERGOV_API_KEY },
+    byAgency: tally(federal, (f) => f.agency.split(' · ').pop(), 12), byType: tally(federal, (f) => f.type, 8),
+    closingSoon: federal.filter((f) => f.daysLeft != null && f.daysLeft <= 14).length,
+  };
+}
+
 // ------------------------------------------------------------------ live hazards
 async function hazards() {
   const old = await prev('hazards');
@@ -378,6 +444,7 @@ const SOURCES = {
   declarations: { fn: declarations, every: 30 },
   legislation: { fn: legislation, every: 60 },
   funding: { fn: funding, every: 60 },
+  rfps: { fn: rfps, every: 175 },   // about 8 runs a day, one SAM.gov request each
   research: { fn: research, every: 180 },
   books: { fn: books, every: 360 },
 };
@@ -387,7 +454,7 @@ const force = args.includes('--force');
 const only = args.filter((a) => !a.startsWith('--'));
 const status = await readJSON(join(DATA, 'status.json'), { sources: {} });
 status.sources ||= {};
-const size = (d) => ['items', 'recent', 'articles', 'opportunities', 'quakes', 'federal'].reduce((n, k) => n + (Array.isArray(d?.[k]) ? d[k].length : 0), 0);
+const size = (d) => ['items', 'recent', 'articles', 'opportunities', 'quakes', 'federal', 'leads'].reduce((n, k) => n + (Array.isArray(d?.[k]) ? d[k].length : 0), 0);
 
 // One-time cleanup: strip placeholder items from every saved file now, and re-run any source that had them.
 for (const name of [...Object.keys(SOURCES), 'declarations_all']) {
