@@ -32,6 +32,9 @@ jobs:
           OPENALEX_API_KEY: ${{ secrets.OPENALEX_API_KEY }}
           BSKY_HANDLE: ${{ secrets.BSKY_HANDLE }}
           BSKY_APP_PASSWORD: ${{ secrets.BSKY_APP_PASSWORD }}
+          SAM_API_KEY: ${{ secrets.SAM_API_KEY }}
+          HIGHERGOV_API_KEY: ${{ secrets.HIGHERGOV_API_KEY }}
+          HIGHERGOV_SEARCH_ID: ${{ secrets.HIGHERGOV_SEARCH_ID }}
       - name: Save new data
         run: |
           git config user.name "dashboard-bot"
@@ -45,3 +48,4 @@ jobs:
             git pull --rebase -X theirs || { git rebase --abort || true; break; }
           done
           echo "::warning::Could not save this update; the next scheduled run will try again."
+ 
