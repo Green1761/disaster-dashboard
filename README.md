@@ -1,5 +1,7 @@
 # State of Disaster — Disaster Intelligence Dashboard
 
+[![On GitHub's Eye View](https://img.shields.io/badge/on-GitHub's_Eye_View-39d0ff)](https://johnnythetank.github.io/githubs-eye-view/#layers=us-disaster-declarations)
+
 A self-hosted dashboard that pulls disaster data from public sources every 10 minutes and
 shows it in State of Disaster brand colors, with CSV, PNG and Markdown exports.
 
